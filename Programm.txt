@@ -1,0 +1,114 @@
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.file.*;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.*;
+
+public class DuplicateFinder {
+
+    private static final int BUFFER_SIZE = 8192;
+
+    public static void main(String[] args) {
+        String targetDirPath = args.length > 0 ? args[0] : "./test_folder";
+        Path startDir = Paths.get(targetDirPath);
+
+        if (!Files.exists(startDir) || !Files.isDirectory(startDir)) {
+            System.err.println("Error: Specified path does not exist or is not a directory: " + startDir.toAbsolutePath());
+            return;
+        }
+
+        System.out.println("Scanning directory: " + startDir.toAbsolutePath());
+        System.out.println("--------------------------------------------------");
+
+        Map<String, List<Path>> hashToFilesMap = new HashMap<>();
+
+        try {
+            Files.walkFileTree(startDir, new SimpleFileVisitor<Path>() {
+                @Override
+                public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
+                    if (attrs.isRegularFile()) {
+                        try {
+                            String hash = calculateSHA256(file);
+                            hashToFilesMap.computeIfAbsent(hash, k -> new ArrayList<>()).add(file);
+                        } catch (IOException | NoSuchAlgorithmException e) {
+                            System.err.println("[Skipped] Failed to read file: " + file + " (" + e.getMessage() + ")");
+                        }
+                    }
+                    return FileVisitResult.CONTINUE;
+                }
+
+                @Override
+                public FileVisitResult visitFileFailed(Path file, IOException exc) {
+                    System.err.println("[Access Denied] Failed to open: " + file + " (" + exc.getMessage() + ")");
+                    return FileVisitResult.CONTINUE;
+                }
+            });
+        } catch (IOException e) {
+            System.err.println("Critical error during directory traversal: " + e.getMessage());
+        }
+
+        printDuplicatesReport(hashToFilesMap);
+    }
+
+    private static String calculateSHA256(Path file) throws IOException, NoSuchAlgorithmException {
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        byte[] buffer = new byte[BUFFER_SIZE];
+
+        try (InputStream is = Files.newInputStream(file)) {
+            int bytesRead;
+            while ((bytesRead = is.read(buffer)) != -1) {
+                digest.update(buffer, 0, bytesRead);
+            }
+        }
+
+        byte[] hashBytes = digest.digest();
+        return bytesToHex(hashBytes);
+    }
+
+    private static String bytesToHex(byte[] bytes) {
+        StringBuilder hexString = new StringBuilder(2 * bytes.length);
+        for (byte b : bytes) {
+            String hex = Integer.toHexString(0xff & b);
+            if (hex.length() == 1) {
+                hexString.append('0');
+            }
+            hexString.append(hex);
+        }
+        return hexString.toString();
+    }
+
+    private static void printDuplicatesReport(Map<String, List<Path>> hashToFilesMap) {
+        int duplicateGroupsCount = 0;
+
+        for (Map.Entry<String, List<Path>> entry : hashToFilesMap.entrySet()) {
+            List<Path> files = entry.getValue();
+
+            if (files.size() > 1) {
+                duplicateGroupsCount++;
+                String hash = entry.getKey();
+
+                System.out.println("\nDuplicate Group #" + duplicateGroupsCount);
+                System.out.println("SHA-256: " + hash);
+                System.out.println("Copies found: " + files.size());
+
+                for (Path path : files) {
+                    try {
+                        long sizeInBytes = Files.size(path);
+                        System.out.printf("  -> %s (Size: %d bytes)%n", path.toAbsolutePath(), sizeInBytes);
+                    } catch (IOException e) {
+                        System.out.printf("  -> %s (Size: unknown)%n", path.toAbsolutePath());
+                    }
+                }
+            }
+        }
+
+        System.out.println("\n--------------------------------------------------");
+        if (duplicateGroupsCount == 0) {
+            System.out.println("No duplicates found.");
+        } else {
+            System.out.println("Scan complete. Duplicate groups found: " + duplicateGroupsCount);
+        }
+    }
+}
